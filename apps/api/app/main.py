@@ -34,6 +34,9 @@ def health() -> dict:
         "llm": settings.llm_enabled,
         "model": settings.openrouter_model,
         "embedding_model": settings.embedding_model,
+        "chunking": settings.chunking,
+        "rerank": settings.rerank_enabled,
+        "rerank_model": settings.rerank_model,
         "hybrid": retriever.hybrid,
         "chunks": len(retriever.chunks),
     }

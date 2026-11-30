@@ -6,7 +6,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 RUN pip install --no-cache-dir \
-    "fastapi>=0.115" "uvicorn[standard]>=0.32" "httpx>=0.27" "python-dotenv>=1.0"
+    "fastapi>=0.115" "uvicorn[standard]>=0.32" "httpx>=0.27" "python-dotenv>=1.0" "fastembed>=0.4"
 
 COPY app ./app
 

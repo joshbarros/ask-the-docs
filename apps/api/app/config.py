@@ -17,6 +17,12 @@ class Settings:
     hf_token: str | None
     embeddings_enabled: bool
     embedding_model: str
+    chunking: str
+    chunk_size: int
+    overlap: int
+    rerank_enabled: bool
+    rerank_model: str
+    rerank_pool: int
 
     @property
     def llm_enabled(self) -> bool:
@@ -33,6 +39,12 @@ def get_settings() -> Settings:
         hf_token=os.getenv("HF_TOKEN"),
         embeddings_enabled=os.getenv("EMBEDDINGS_ENABLED", "1") == "1",
         embedding_model=os.getenv("EMBEDDING_MODEL", "text-embedding-3-small"),
+        chunking=os.getenv("CHUNKING", "fixed"),
+        chunk_size=int(os.getenv("CHUNK_SIZE", "600")),
+        overlap=int(os.getenv("OVERLAP", "100")),
+        rerank_enabled=os.getenv("RERANK_ENABLED", "0") == "1",
+        rerank_model=os.getenv("RERANK_MODEL", "Xenova/ms-marco-MiniLM-L-6-v2"),
+        rerank_pool=int(os.getenv("RERANK_POOL", "12")),
     )
 
 

@@ -5,8 +5,10 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.chunking import chunk_fixed, chunk_markdown
 from app.config import settings
 from app.embeddings import embed
+from app.rerank import rerank
 
 DATA_DIR = Path(__file__).parent / "data" / "docs"
 _WORD = re.compile(r"[a-z0-9]+")
@@ -20,15 +22,25 @@ class Chunk:
 
 
 class Retriever:
-    """Chunking + hybrid retrieval: BM25 (lexical) + cosine (embeddings), fused with RRF.
+    """Chunking + hybrid retrieval + reranking.
 
-    Embeddings come from the HuggingFace free inference API; if they are unavailable
-    (offline / no token / rate-limited), retrieval degrades gracefully to BM25-only.
+    BM25 (lexical) + cosine (embeddings) fused with RRF, then an optional
+    self-hosted cross-encoder (fastembed / ONNX, no torch) reranks the top pool.
+    Degrades gracefully: no embeddings -> BM25 only; no reranker -> fused order.
     """
 
-    def __init__(self, docs_dir: Path = DATA_DIR, chunk_size: int = 500, overlap: int = 80):
-        self.chunk_size = chunk_size
-        self.overlap = overlap
+    def __init__(
+        self,
+        docs_dir: Path = DATA_DIR,
+        chunking: str | None = None,
+        chunk_size: int | None = None,
+        overlap: int | None = None,
+        use_rerank: bool | None = None,
+    ):
+        self.chunking = chunking or settings.chunking
+        self.chunk_size = chunk_size or settings.chunk_size
+        self.overlap = overlap or settings.overlap
+        self.use_rerank = settings.rerank_enabled if use_rerank is None else use_rerank
         self.chunks: list[Chunk] = []
         self._tok: list[list[str]] = []
         self._df: dict[str, int] = {}
@@ -47,18 +59,9 @@ class Retriever:
         return self._vecs is not None
 
     def _chunk(self, text: str) -> list[str]:
-        text = re.sub(r"\s+", " ", text).strip()
-        if not text:
-            return []
-        parts: list[str] = []
-        i = 0
-        n = len(text)
-        while i < n:
-            parts.append(text[i : i + self.chunk_size])
-            if i + self.chunk_size >= n:
-                break
-            i += self.chunk_size - self.overlap
-        return parts
+        if self.chunking == "fixed":
+            return chunk_fixed(text, self.chunk_size, self.overlap)
+        return chunk_markdown(text, self.chunk_size, self.overlap)
 
     def _load(self, docs_dir: Path) -> None:
         if not docs_dir.exists():
@@ -81,7 +84,7 @@ class Retriever:
         for j, part in enumerate(self._chunk(text)):
             self.chunks.append(Chunk(id=f"{safe}:{j}", source=title, text=part))
         self._build()
-        self._embedded = False  # re-embed on next search
+        self._embedded = False
 
     def _ensure_vectors(self) -> None:
         if self._embedded or not settings.embeddings_enabled:
@@ -125,22 +128,38 @@ class Retriever:
 
     def search(self, query: str, k: int = 4) -> list[dict]:
         self._ensure_vectors()
-        bm25 = self._bm25_scores(query)
+        bm25 = self._bm25_scores(query, limit=40)
         if self._vecs:
-            cos = self._cosine_scores(query)
+            cos = self._cosine_scores(query, limit=40)
             rrf: dict[int, float] = {}
             for rank, (_, i) in enumerate(bm25):
-                rrf[i] = rrf.get(i, 0) + 1 / (60 + rank + 1)
+                rrf[i] = rrf.get(i, 0.0) + 1 / (60 + rank + 1)
             for rank, (_, i) in enumerate(cos):
-                rrf[i] = rrf.get(i, 0) + 1 / (60 + rank + 1)
-            order = sorted(rrf, key=rrf.get, reverse=True)[:k]
-            return [
-                {"id": self.chunks[i].id, "source": self.chunks[i].source, "score": round(rrf[i], 4), "text": self.chunks[i].text}
-                for i in order
-            ]
+                rrf[i] = rrf.get(i, 0.0) + 1 / (60 + rank + 1)
+            ranked = [i for i, _ in sorted(rrf.items(), key=lambda x: x[1], reverse=True)]
+            score_of = {i: round(s, 4) for i, s in rrf.items()}
+        else:
+            ranked = [i for _, i in bm25]
+            score_of = {i: round(s, 3) for s, i in bm25}
+
+        if not ranked:
+            return []
+
+        if self.use_rerank and len(ranked) > k:
+            pool = ranked[: max(k, settings.rerank_pool)]
+            rs = rerank(query, [self.chunks[i].text for i in pool], settings.rerank_model)
+            if rs:
+                reranked = [i for _, i in sorted(zip(rs, pool), key=lambda x: x[0], reverse=True)]
+                ranked = reranked + ranked[len(pool) :]
+
         return [
-            {"id": self.chunks[i].id, "source": self.chunks[i].source, "score": round(s, 3), "text": self.chunks[i].text}
-            for s, i in bm25[:k]
+            {
+                "id": self.chunks[i].id,
+                "source": self.chunks[i].source,
+                "score": score_of.get(i, 0),
+                "text": self.chunks[i].text,
+            }
+            for i in ranked[:k]
         ]
 
 

@@ -30,14 +30,14 @@
       "passed": true,
       "missing": [],
       "top_source": "rag.md",
-      "score": 0.0328
+      "score": 0.0323
     },
     {
       "id": "mcp",
       "passed": true,
       "missing": [],
-      "top_source": "evals.md",
-      "score": 0.0323
+      "top_source": "ask-the-docs-mcp.md",
+      "score": 0.0325
     }
   ]
 }
