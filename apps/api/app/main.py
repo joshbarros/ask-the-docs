@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from app.chat import answer
+from app.chat import answer, answer_stream
 from app.config import settings
 from app.retrieve import retriever
 
@@ -56,3 +57,12 @@ def ingest(req: IngestRequest) -> dict:
 @app.post("/chat")
 async def chat(req: ChatRequest) -> dict:
     return await answer(req.question)
+
+
+@app.post("/chat/stream")
+async def chat_stream(req: ChatRequest):
+    return StreamingResponse(
+        answer_stream(req.question),
+        media_type="text/event-stream",
+        headers={"cache-control": "no-cache", "x-accel-buffering": "no"},
+    )

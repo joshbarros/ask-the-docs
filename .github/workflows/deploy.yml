@@ -30,6 +30,9 @@ jobs:
       - name: API eval gate
         working-directory: apps/api
         run: uv run python -m app.evals.run_evals
+      - name: Guardrails unit tests
+        working-directory: apps/api
+        run: uv run python -m unittest discover -s tests
 
   build:
     needs: ci

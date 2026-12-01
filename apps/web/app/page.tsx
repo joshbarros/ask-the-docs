@@ -5,6 +5,7 @@ import "./globals.css";
 
 type Source = { id: string; source: string };
 type Message = { role: "user" | "assistant"; text: string; sources?: Source[]; mode?: string };
+type StreamEvent = { type?: string; text?: string; sources?: Source[]; mode?: string };
 
 const suggestions = [
   "Why does naive RAG fail?",
@@ -21,19 +22,63 @@ export default function Home() {
   async function ask(q: string) {
     const question = q.trim();
     if (!question || loading) return;
-    setMessages((m) => [...m, { role: "user", text: question }]);
+    setMessages((m) => [
+      ...m,
+      { role: "user", text: question },
+      { role: "assistant", text: "", mode: "streaming" },
+    ]);
     setInput("");
     setLoading(true);
+
+    const patchLast = (fn: (msg: Message) => Message) =>
+      setMessages((m) => {
+        if (!m.length) return m;
+        const copy = [...m];
+        copy[copy.length - 1] = fn(copy[copy.length - 1]);
+        return copy;
+      });
+
     try {
-      const res = await fetch("/api/chat", {
+      const res = await fetch("/api/chat/stream", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ question }),
       });
-      const data = await res.json();
-      setMessages((m) => [...m, { role: "assistant", text: data.answer, sources: data.sources, mode: data.mode }]);
+      if (!res.body) throw new Error("no response body");
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop() ?? "";
+        for (const part of parts) {
+          const line = part.trim();
+          if (!line.startsWith("data:")) continue;
+          const payload = line.slice(5).trim();
+          if (!payload) continue;
+          let ev: StreamEvent;
+          try {
+            ev = JSON.parse(payload) as StreamEvent;
+          } catch {
+            continue;
+          }
+          const delta = ev.text;
+          if (ev.type === "delta" && delta) {
+            patchLast((x) => ({ ...x, text: x.text + delta }));
+          } else if (ev.type === "done") {
+            const sources = ev.sources;
+            const mode = ev.mode;
+            patchLast((x) => ({ ...x, sources, mode }));
+          }
+        }
+      }
     } catch (e) {
-      setMessages((m) => [...m, { role: "assistant", text: `Error: ${(e as Error).message}` }]);
+      patchLast((x) => ({ ...x, text: `Error: ${(e as Error).message}` }));
     } finally {
       setLoading(false);
     }
@@ -43,13 +88,13 @@ export default function Home() {
     <main style={{ maxWidth: 760, margin: "0 auto", padding: "48px 20px" }}>
       <header style={{ marginBottom: 24 }}>
         <div style={{ fontSize: 12, letterSpacing: 2, textTransform: "uppercase", color: "#8a93a6" }}>
-          Production RAG · hybrid retrieval · evals
+          Production RAG · hybrid retrieval · evals · guardrails · streaming
         </div>
         <h1 style={{ fontSize: 32, margin: "8px 0 4px" }}>
           Ask the Docs <span style={{ color: "#7c5cff" }}>—</span> grounded answers with citations
         </h1>
         <p style={{ color: "#8a93a6", margin: 0 }}>
-          Ask anything about the indexed docs. Answers cite the exact chunks that support them.
+          Streaming answers, citation-grounded, with input guardrails and PII redaction.
         </p>
       </header>
 
@@ -89,7 +134,7 @@ export default function Home() {
             <div key={i} style={{ marginBottom: 16 }}>
               <div style={{ fontSize: 12, color: "#8a93a6", marginBottom: 4 }}>
                 {m.role === "user" ? "You" : "Assistant"}
-                {m.mode === "llm" ? " · llm" : m.mode === "fallback" ? " · fallback" : ""}
+                {m.mode === "llm" ? " · llm" : m.mode === "fallback" ? " · fallback" : m.mode === "guardrail" ? " · guardrail" : ""}
               </div>
               <div style={{ whiteSpace: "pre-wrap", lineHeight: 1.6 }}>{m.text}</div>
               {m.sources?.length ? (
